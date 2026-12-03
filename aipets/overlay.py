@@ -163,6 +163,8 @@ class Overlay:
     def resize(self):
         width = self.slot * max(1, len(self.visible()))
         if width != self.width:
+            # Иначе winfo_x вернёт положение до предыдущего изменения (или 0).
+            self.root.update_idletasks()
             x = self.root.winfo_x() + self.width - width
             self.width = width
             self.canvas.configure(width=width)

@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aipets.overlay import Overlay
+from aipets.overlay import Overlay, work_area
 
 AGENTS = [
     {"name": "Claude", "color": "#d97757", "working": True},
@@ -33,6 +33,16 @@ class ViewSettingsTest(unittest.TestCase):
         self.assertEqual(app.width, app.slot)
         app.set_shown("Gemini", True)
         self.assertEqual(app.width, 2 * app.slot)
+
+    def test_right_edge_stays_while_resizing_without_redraw(self):
+        app = Overlay(lambda: AGENTS, self.folder / "position.json", self.folder / "view.json")
+        self.addCleanup(app.root.destroy)
+        app.update(AGENTS)  # окно ещё не отрисовано
+        app.set_shown("Gemini", False)
+        app.set_shown("Gemini", True)
+        app.root.update()
+        right = app.root.winfo_x() + app.root.winfo_width()
+        self.assertEqual(right, work_area()[0] - 8)
 
     def test_choice_is_remembered(self):
         self.make().set_shown("Claude", False)
