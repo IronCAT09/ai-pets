@@ -55,6 +55,24 @@ def make_check(agent):
     return lambda now: port_active(agent["port"])
 
 
+def make_source(agents, linger):
+    """Функция без аргументов, возвращающая текущие статусы локальных агентов."""
+    monitor = Monitor({a["name"]: make_check(a) for a in agents}, linger)
+
+    def snapshot():
+        states = monitor.poll()
+        return [
+            {
+                "name": a["name"],
+                "color": a.get("color", "#c9c4e0"),
+                "working": states[a["name"]],
+            }
+            for a in agents
+        ]
+
+    return snapshot
+
+
 class Monitor:
     """Опрашивает проверки; после активности держит статус «работает» ещё linger секунд."""
 

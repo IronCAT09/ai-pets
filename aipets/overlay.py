@@ -1,17 +1,17 @@
 """Окно поверх всех окон с персонажами на прозрачном фоне."""
 
 import ctypes
+import http.client
 import json
 import queue
 import threading
 import tkinter as tk
 from ctypes import wintypes
 
-from . import detect, sprites
+from . import sprites
 
 TRANSPARENT = "#ff00fe"
 POLL_SECONDS = 2
-LINGER_SECONDS = 6
 FRAME_MS = 300
 SPI_GETWORKAREA = 0x0030
 
@@ -27,10 +27,12 @@ def work_area():
 
 
 class Overlay:
-    def __init__(self, agents, position_file):
-        self.agents = agents
+    def __init__(self, source, position_file):
+        """source() возвращает список {name, color, working}; ошибка — нет связи."""
+        self.source = source
         self.position_file = position_file
-        self.states = {agent["name"]: False for agent in agents}
+        self.agents = []
+        self.online = False
         self.updates = queue.Queue()
         self.stop = threading.Event()
         self.frame = 0
@@ -38,7 +40,7 @@ class Overlay:
         self.root = tk.Tk()
         self.scale = max(2, round(self.root.winfo_fpixels("1i") / 96 * 3))
         self.slot = 22 * self.scale
-        self.width = self.slot * len(agents)
+        self.width = self.slot
         self.height = 30 * self.scale
 
         self.root.title("AI Pets")
@@ -65,7 +67,8 @@ class Overlay:
 
     def start_position(self):
         try:
-            x, y = json.loads(self.position_file.read_text(encoding="utf-8"))
+            saved = json.loads(self.position_file.read_text(encoding="utf-8"))
+            x, y = saved["right"] - self.width, saved["y"]
             # Сохранённая точка может оказаться на отключённом мониторе.
             left = self.root.winfo_vrootx()
             top = self.root.winfo_vrooty()
@@ -74,7 +77,7 @@ class Overlay:
                 and top <= y <= top + self.root.winfo_vrootheight() - self.height
             ):
                 return x, y
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, KeyError):
             pass
         right, bottom = work_area()
         return right - self.width - 8, bottom - self.height
@@ -88,7 +91,8 @@ class Overlay:
         self.root.geometry(f"+{x}+{y}")
 
     def save_position(self, _event=None):
-        position = [self.root.winfo_x(), self.root.winfo_y()]
+        # Правый край: ширина зависит от числа агентов.
+        position = {"right": self.root.winfo_x() + self.width, "y": self.root.winfo_y()}
         try:
             self.position_file.write_text(json.dumps(position), encoding="utf-8")
         except OSError:
@@ -96,11 +100,25 @@ class Overlay:
 
     def watch(self):
         """Фоновый поток: не трогает tkinter, результаты передаёт через очередь."""
-        checks = {agent["name"]: detect.make_check(agent) for agent in self.agents}
-        monitor = detect.Monitor(checks, linger=LINGER_SECONDS)
         while not self.stop.is_set():
-            self.updates.put(monitor.poll())
+            try:
+                self.updates.put(self.source())
+            except (OSError, ValueError, http.client.HTTPException):
+                self.updates.put(None)
             self.stop.wait(POLL_SECONDS)
+
+    def update(self, agents):
+        """None — связи нет: персонажи остаются, но спят."""
+        self.online = agents is not None
+        if agents is None:
+            return
+        self.agents = agents
+        width = self.slot * max(1, len(agents))
+        if width != self.width:
+            x = self.root.winfo_x() + self.width - width
+            self.width = width
+            self.canvas.configure(width=width)
+            self.root.geometry(f"{width}x{self.height}+{x}+{self.root.winfo_y()}")
 
     def pixels(self, rows, left, top, color):
         s = self.scale
@@ -129,11 +147,12 @@ class Overlay:
     def draw(self):
         self.canvas.delete("all")
         s = self.scale
-        for index, agent in enumerate(self.agents):
+        placeholder = [{"name": "...", "color": "#5a566e", "working": False}]
+        for index, agent in enumerate(self.agents or placeholder):
             left = index * self.slot
             center = left + self.slot // 2
-            working = self.states[agent["name"]]
-            color = agent.get("color", "#c9c4e0")
+            working = self.online and agent["working"]
+            color = agent["color"]
             if working:
                 rows = sprites.WORK[self.frame % 2]
             else:
@@ -149,11 +168,12 @@ class Overlay:
                 fill="#5ee06a" if working else "#5a566e",
                 outline=sprites.PALETTE["o"],
             )
-            self.label(center, 27 * s, agent["name"], "#ffffff", 9)
+            name = agent["name"] if self.online else "нет связи"
+            self.label(center, 27 * s, name, "#ffffff", 9)
 
     def tick(self):
         while not self.updates.empty():
-            self.states = self.updates.get_nowait()
+            self.update(self.updates.get_nowait())
         self.frame += 1
         # Панель задач и полноэкранные окна могут перекрыть оверлей.
         if self.frame % 10 == 0:
