@@ -3,3 +3,4 @@ config.json
 position.json
 token.txt
 remote.json
+dist/
