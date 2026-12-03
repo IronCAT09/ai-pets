@@ -8,7 +8,7 @@ import threading
 import tkinter as tk
 from ctypes import wintypes
 
-from . import fight, sprites
+from . import fight, sprites, stats
 
 # Почти чёрный: сглаженные края подписей дают тёмную кайму, а не розовую.
 TRANSPARENT = "#010203"
@@ -17,7 +17,7 @@ FRAME_MS = 300
 SPI_GETWORKAREA = 0x0030
 SCALES = (75, 100, 150, 200, 250)
 SLOT_PIXELS = 36
-HEIGHT_PIXELS = 35
+HEIGHT_PIXELS = 46
 GROUND_TOP = 24
 STONE, STONE_LIGHT, STONE_DARK = "#4a3f6b", "#6a5c93", "#332b4d"
 
@@ -33,7 +33,7 @@ def work_area():
 
 
 class Overlay:
-    def __init__(self, source, position_file, view_file):
+    def __init__(self, source, position_file, view_file, stats_file=None):
         """source() возвращает список {name, color, working}; ошибка — нет связи."""
         self.source = source
         self.position_file = position_file
@@ -41,7 +41,10 @@ class Overlay:
         self.hidden, self.percent = self.load_view()
         self.agents = []
         self.online = False
-        self.progress = {}  # имя -> кадров работы, то есть ход боя
+        self.stats_file = stats_file or view_file.with_name("stats.json")
+        self.wins = stats.load(self.stats_file)
+        # имя -> кадров работы, то есть ход боя; после запуска — новый монстр
+        self.progress = {name: n * fight.CYCLE for name, n in self.wins.items()}
         self.updates = queue.Queue()
         self.stop = threading.Event()
         self.frame = 0
@@ -317,6 +320,18 @@ class Overlay:
         if health:
             self.block(left + 24, 12, health, 1, "#ff5d5d", "monster")
 
+    def trophies(self, left, count):
+        """Счётчик побед и накопленная добыча под именем."""
+        middle = (left + SLOT_PIXELS // 2) * self.scale
+        self.label(middle, 36.5 * self.scale, f"побед: {stats.short(count)}", "#ffd75e", 8)
+        for kind, amount in enumerate(fight.loot(count)):
+            if not amount:
+                continue
+            x = left + kind * 12
+            rows, color = sprites.LOOT[kind]
+            self.pixels(rows, (x + 1) * self.scale, 40 * self.scale, color, "loot")
+            self.label((x + 9) * self.scale, 42.5 * self.scale, stats.short(amount), "#ffffff", 7)
+
     def draw(self):
         self.canvas.delete("all")
         s = self.scale
@@ -351,14 +366,24 @@ class Overlay:
                 self.block(middle - 7 + self.frame * 2 % 12, 28, 2, 1, "#d6ffd0")
             name = agent["name"] if self.online else "нет связи"
             self.label(center, 32.5 * s, name, "#ffffff", 9)
+            if self.agents and self.visible():
+                self.trophies(left, self.wins.get(agent["name"], 0))
 
     def advance(self):
         """Бой идёт, только пока агент работает; во время отдыха замирает."""
         if not self.online:
             return
+        won = False
         for agent in self.agents:
             if agent["working"]:
-                self.progress[agent["name"]] = self.progress.get(agent["name"], 0) + 1
+                name = agent["name"]
+                self.progress[name] = self.progress.get(name, 0) + 1
+                count = fight.wins(self.progress[name])
+                if count > self.wins.get(name, 0):
+                    self.wins[name] = count
+                    won = True
+        if won:
+            stats.save(self.stats_file, self.wins)
 
     def tick(self):
         while not self.updates.empty():

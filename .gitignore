@@ -2,6 +2,8 @@ __pycache__/
 config.json
 position.json
 view.json
+stats.json
+stats.json.tmp
 token.txt
 remote.json
 dist/

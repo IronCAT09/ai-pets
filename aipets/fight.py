@@ -27,3 +27,14 @@ def state(ticks):
         dead=dead,
         step=step,
     )
+
+
+def wins(ticks):
+    """Победа засчитывается в момент гибели монстра."""
+    return (ticks + DEATH_FRAMES) // CYCLE
+
+
+def loot(count):
+    """Сколько добычи каждого вида выпало за count побед."""
+    kinds = len(sprites.MONSTERS)
+    return [(count + kinds - 1 - kind) // kinds for kind in range(kinds)]

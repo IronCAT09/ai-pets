@@ -73,7 +73,7 @@ def main(argv=None):
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
         pass
-    Overlay(source, ROOT / "position.json", ROOT / "view.json").run()
+    Overlay(source, ROOT / "position.json", ROOT / "view.json", ROOT / "stats.json").run()
 
 
 if __name__ == "__main__":
