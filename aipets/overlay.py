@@ -17,7 +17,8 @@ FRAME_MS = 300
 SPI_GETWORKAREA = 0x0030
 SCALES = (75, 100, 150, 200, 250)
 SLOT_PIXELS = 36
-HEIGHT_PIXELS = 46
+HEIGHT_PIXELS = 35
+COUNTER_PIXELS = 11  # добавка под счётчик и добычу
 GROUND_TOP = 24
 STONE, STONE_LIGHT, STONE_DARK = "#4a3f6b", "#6a5c93", "#332b4d"
 
@@ -38,7 +39,7 @@ class Overlay:
         self.source = source
         self.position_file = position_file
         self.view_file = view_file
-        self.hidden, self.percent = self.load_view()
+        self.load_view()
         self.agents = []
         self.online = False
         self.stats_file = stats_file or view_file.with_name("stats.json")
@@ -53,7 +54,7 @@ class Overlay:
         self.base_scale = self.root.winfo_fpixels("1i") / 96 * 3
         self.apply_scale()
         self.width = self.slot
-        self.height = HEIGHT_PIXELS * self.scale
+        self.height = self.window_height()
 
         self.root.title("AI Pets")
         self.root.overrideredirect(True)
@@ -94,7 +95,7 @@ class Overlay:
         return right - self.width - 8, bottom - self.height
 
     def load_view(self):
-        """(скрытые имена, масштаб); всё испорченное заменяется значениями по умолчанию."""
+        """Настройки вида; всё испорченное заменяется значениями по умолчанию."""
         try:
             data = json.loads(self.view_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -103,18 +104,49 @@ class Overlay:
             data = {}
         names = data.get("hidden")
         names = names if isinstance(names, list) else []
+        self.hidden = {name for name in names if isinstance(name, str)}
         scale = data.get("scale")
-        return (
-            {name for name in names if isinstance(name, str)},
-            scale if scale in SCALES else 100,
-        )
+        self.percent = scale if scale in SCALES else 100
+        self.counter = data.get("counter") is not False
+        skins = data.get("skins")
+        skins = skins if isinstance(skins, dict) else {}
+        self.skins = {
+            name: key
+            for name, key in skins.items()
+            if isinstance(key, str) and key in sprites.SKINS
+        }
 
     def save_view(self):
-        data = {"hidden": sorted(self.hidden), "scale": self.percent}
+        data = {
+            "hidden": sorted(self.hidden),
+            "scale": self.percent,
+            "counter": self.counter,
+            "skins": self.skins,
+        }
         try:
             self.view_file.write_text(json.dumps(data), encoding="utf-8")
         except OSError:
             pass  # выбор действует до выхода
+
+    def skin(self, name):
+        return self.skins.get(name) or sprites.default_skin(name)
+
+    def set_skin(self, name, key):
+        self.skins[name] = key
+        self.save_view()
+        self.draw()
+
+    def set_counter(self, shown):
+        """Только отображение: победы считаются и при выключенном счётчике."""
+        self.counter = shown
+        self.save_view()
+        self.resize()
+        self.draw()
+        self.root.update_idletasks()
+        self.save_position()
+
+    def window_height(self):
+        return (HEIGHT_PIXELS + (COUNTER_PIXELS if self.counter else 0)) * self.scale
 
     def apply_scale(self):
         """Размер игрового пикселя с учётом DPI и выбранного масштаба."""
@@ -158,6 +190,7 @@ class Overlay:
             )
         if self.agents:
             self.menu.add_separator()
+            self.add_skin_menu()
         sizes = tk.Menu(self.menu, tearoff=False)
         self.scale_var = tk.IntVar(self.root, value=self.percent)
         for percent in SCALES:
@@ -168,7 +201,32 @@ class Overlay:
                 command=lambda p=percent: self.set_scale(p),
             )
         self.menu.add_cascade(label="Масштаб", menu=sizes)
+        self.counter_var = tk.BooleanVar(self.root, value=self.counter)
+        self.menu.add_checkbutton(
+            label="Счётчик и добыча",
+            variable=self.counter_var,
+            command=lambda: self.set_counter(self.counter_var.get()),
+        )
+        self.menu.add_separator()
         self.menu.add_command(label="Выход", command=self.close)
+
+    def add_skin_menu(self):
+        characters = tk.Menu(self.menu, tearoff=False)
+        self.skin_vars = []
+        for agent in self.agents:
+            name = agent["name"]
+            choices = tk.Menu(characters, tearoff=False)
+            var = tk.StringVar(self.root, value=self.skin(name))
+            self.skin_vars.append(var)
+            for key, (title, _, _) in sprites.SKINS.items():
+                choices.add_radiobutton(
+                    label=title,
+                    value=key,
+                    variable=var,
+                    command=lambda n=name, k=key: self.set_skin(n, k),
+                )
+            characters.add_cascade(label=name, menu=choices)
+        self.menu.add_cascade(label="Персонаж", menu=characters)
 
     def show_menu(self, event):
         self.build_menu()
@@ -212,7 +270,7 @@ class Overlay:
 
     def resize(self):
         width = self.slot * max(1, len(self.visible()))
-        height = HEIGHT_PIXELS * self.scale
+        height = self.window_height()
         if (width, height) == (self.width, self.height):
             return
         # Иначе winfo_x вернёт положение до предыдущего изменения (или 0).
@@ -347,7 +405,9 @@ class Overlay:
             battle = fight.state(self.progress.get(agent["name"], 0)) if working else None
             lunge = 1 if working and battle.hit else 0
             self.pixels(
-                sprites.character(agent["name"], working, self.frame),
+                sprites.character(
+                    agent["name"], working, self.frame, self.skin(agent["name"])
+                ),
                 (left + 2 + lunge) * s,
                 (GROUND_TOP + 1 - sprites.HEIGHT) * s,
                 color,
@@ -366,7 +426,7 @@ class Overlay:
                 self.block(middle - 7 + self.frame * 2 % 12, 28, 2, 1, "#d6ffd0")
             name = agent["name"] if self.online else "нет связи"
             self.label(center, 32.5 * s, name, "#ffffff", 9)
-            if self.agents and self.visible():
+            if self.counter and self.agents and self.visible():
                 self.trophies(left, self.wins.get(agent["name"], 0))
 
     def advance(self):
