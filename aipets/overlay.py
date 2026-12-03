@@ -10,10 +10,16 @@ from ctypes import wintypes
 
 from . import sprites
 
-TRANSPARENT = "#ff00fe"
+# Почти чёрный: сглаженные края подписей дают тёмную кайму, а не розовую.
+TRANSPARENT = "#010203"
 POLL_SECONDS = 2
 FRAME_MS = 300
 SPI_GETWORKAREA = 0x0030
+SCALES = (75, 100, 150, 200, 250)
+SLOT_PIXELS = 22
+HEIGHT_PIXELS = 35
+GROUND_TOP = 24
+STONE, STONE_LIGHT, STONE_DARK = "#4a3f6b", "#6a5c93", "#332b4d"
 
 
 def work_area():
@@ -32,7 +38,7 @@ class Overlay:
         self.source = source
         self.position_file = position_file
         self.view_file = view_file
-        self.hidden = self.load_hidden()
+        self.hidden, self.percent = self.load_view()
         self.agents = []
         self.online = False
         self.updates = queue.Queue()
@@ -40,10 +46,10 @@ class Overlay:
         self.frame = 0
 
         self.root = tk.Tk()
-        self.scale = max(2, round(self.root.winfo_fpixels("1i") / 96 * 3))
-        self.slot = 22 * self.scale
+        self.base_scale = self.root.winfo_fpixels("1i") / 96 * 3
+        self.apply_scale()
         self.width = self.slot
-        self.height = 30 * self.scale
+        self.height = HEIGHT_PIXELS * self.scale
 
         self.root.title("AI Pets")
         self.root.overrideredirect(True)
@@ -69,7 +75,7 @@ class Overlay:
     def start_position(self):
         try:
             saved = json.loads(self.position_file.read_text(encoding="utf-8"))
-            x, y = saved["right"] - self.width, saved["y"]
+            x, y = saved["right"] - self.width, saved["bottom"] - self.height
             # Сохранённая точка может оказаться на отключённом мониторе.
             left = self.root.winfo_vrootx()
             top = self.root.winfo_vrooty()
@@ -83,13 +89,42 @@ class Overlay:
         right, bottom = work_area()
         return right - self.width - 8, bottom - self.height
 
-    def load_hidden(self):
-        """Имена скрытых агентов; при испорченном файле показываем всех."""
+    def load_view(self):
+        """(скрытые имена, масштаб); всё испорченное заменяется значениями по умолчанию."""
         try:
-            names = json.loads(self.view_file.read_text(encoding="utf-8"))["hidden"]
-            return {name for name in names if isinstance(name, str)}
-        except (OSError, ValueError, TypeError, KeyError):
-            return set()
+            data = json.loads(self.view_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            data = {}
+        names = data.get("hidden")
+        names = names if isinstance(names, list) else []
+        scale = data.get("scale")
+        return (
+            {name for name in names if isinstance(name, str)},
+            scale if scale in SCALES else 100,
+        )
+
+    def save_view(self):
+        data = {"hidden": sorted(self.hidden), "scale": self.percent}
+        try:
+            self.view_file.write_text(json.dumps(data), encoding="utf-8")
+        except OSError:
+            pass  # выбор действует до выхода
+
+    def apply_scale(self):
+        """Размер игрового пикселя с учётом DPI и выбранного масштаба."""
+        self.scale = max(2, int(self.base_scale * self.percent / 100 + 0.5))
+        self.slot = SLOT_PIXELS * self.scale
+
+    def set_scale(self, percent):
+        self.percent = percent
+        self.apply_scale()
+        self.save_view()
+        self.resize()
+        self.draw()
+        self.root.update_idletasks()
+        self.save_position()
 
     def visible(self):
         return [a for a in self.agents if a["name"] not in self.hidden]
@@ -99,16 +134,14 @@ class Overlay:
             self.hidden.discard(name)
         else:
             self.hidden.add(name)
-        try:
-            data = {"hidden": sorted(self.hidden)}
-            self.view_file.write_text(json.dumps(data), encoding="utf-8")
-        except OSError:
-            pass  # выбор действует до выхода
+        self.save_view()
         self.resize()
         self.draw()
 
     def build_menu(self):
         self.menu.delete(0, "end")
+        for child in self.menu.winfo_children():
+            child.destroy()
         self.menu_vars = []  # без ссылок tkinter теряет состояние галочек
         for agent in self.agents:
             name = agent["name"]
@@ -121,6 +154,16 @@ class Overlay:
             )
         if self.agents:
             self.menu.add_separator()
+        sizes = tk.Menu(self.menu, tearoff=False)
+        self.scale_var = tk.IntVar(self.root, value=self.percent)
+        for percent in SCALES:
+            sizes.add_radiobutton(
+                label=f"{percent}%",
+                value=percent,
+                variable=self.scale_var,
+                command=lambda p=percent: self.set_scale(p),
+            )
+        self.menu.add_cascade(label="Масштаб", menu=sizes)
         self.menu.add_command(label="Выход", command=self.close)
 
     def show_menu(self, event):
@@ -136,8 +179,11 @@ class Overlay:
         self.root.geometry(f"+{x}+{y}")
 
     def save_position(self, _event=None):
-        # Правый край: ширина зависит от числа агентов.
-        position = {"right": self.root.winfo_x() + self.width, "y": self.root.winfo_y()}
+        # Правый нижний угол: размер зависит от масштаба и числа агентов.
+        position = {
+            "right": self.root.winfo_x() + self.width,
+            "bottom": self.root.winfo_y() + self.height,
+        }
         try:
             self.position_file.write_text(json.dumps(position), encoding="utf-8")
         except OSError:
@@ -162,13 +208,16 @@ class Overlay:
 
     def resize(self):
         width = self.slot * max(1, len(self.visible()))
-        if width != self.width:
-            # Иначе winfo_x вернёт положение до предыдущего изменения (или 0).
-            self.root.update_idletasks()
-            x = self.root.winfo_x() + self.width - width
-            self.width = width
-            self.canvas.configure(width=width)
-            self.root.geometry(f"{width}x{self.height}+{x}+{self.root.winfo_y()}")
+        height = HEIGHT_PIXELS * self.scale
+        if (width, height) == (self.width, self.height):
+            return
+        # Иначе winfo_x вернёт положение до предыдущего изменения (или 0).
+        self.root.update_idletasks()
+        x = max(self.root.winfo_vrootx(), self.root.winfo_x() + self.width - width)
+        y = max(self.root.winfo_vrooty(), self.root.winfo_y() + self.height - height)
+        self.width, self.height = width, height
+        self.canvas.configure(width=width, height=height)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
 
     def pixels(self, rows, left, top, color):
         s = self.scale
@@ -186,13 +235,43 @@ class Overlay:
                     width=0,
                 )
 
+    def block(self, x, y, width, height, color):
+        """Прямоугольник в игровых пикселях."""
+        s = self.scale
+        self.canvas.create_rectangle(
+            x * s, y * s, (x + width) * s, (y + height) * s, fill=color, width=0
+        )
+
     def label(self, x, y, text, color, size):
-        font = ("Consolas", size, "bold")
+        font = ("Consolas", max(7, round(size * self.percent / 100)), "bold")
+        edge = max(1, round(2 * self.percent / 100))
         for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
             self.canvas.create_text(
-                x + dx * 2, y + dy * 2, text=text, fill=sprites.PALETTE["o"], font=font
+                x + dx * edge,
+                y + dy * edge,
+                text=text,
+                fill=sprites.PALETTE["o"],
+                font=font,
             )
         self.canvas.create_text(x, y, text=text, fill=color, font=font)
+
+    def ground(self, left, index):
+        """Каменная плитка под персонажем; узор зависит от номера места."""
+        top = GROUND_TOP
+        self.block(left, top, SLOT_PIXELS, 6, sprites.PALETTE["o"])
+        self.block(left, top + 1, SLOT_PIXELS, 4, STONE)
+        for step in range(4):
+            x = left + (step * 6 + index * 5) % (SLOT_PIXELS - 4)
+            self.block(x, top + 1, 3, 1, STONE_LIGHT)
+            self.block(left + (x - left + 3) % (SLOT_PIXELS - 2), top + 3, 2, 1, STONE_DARK)
+
+    def sparks(self, left, color):
+        """Искры работы: летят вверх по сторонам от персонажа."""
+        for number, x in enumerate((1, 19, 4, 16)):
+            rise = (self.frame + number * 2) % 8
+            y = 18 - rise * 2
+            fill = (color, sprites.PALETTE["y"])[number % 2]
+            self.block(left + x, y, 2 if rise < 4 else 1, 2 if rise < 4 else 1, fill)
 
     def draw(self):
         self.canvas.delete("all")
@@ -200,27 +279,29 @@ class Overlay:
         text = "скрыто" if self.agents else "..."
         placeholder = [{"name": text, "color": "#5a566e", "working": False}]
         for index, agent in enumerate(self.visible() or placeholder):
-            left = index * self.slot
-            center = left + self.slot // 2
+            left = index * SLOT_PIXELS
+            center = (left + SLOT_PIXELS // 2) * s
             working = self.online and agent["working"]
             color = agent["color"]
-            if working:
-                rows = sprites.WORK[self.frame % 2]
-            else:
-                rows = sprites.REST[(self.frame // 4) % 2]
-                self.label(center + 6 * s, (9 - self.frame // 3 % 4) * s, "z", "#c9c4e0", 10)
-            self.pixels(rows, left + 3 * s, 8 * s, color)
-            # Полоска под персонажем: зелёная — работает, серая — отдыхает.
-            self.canvas.create_rectangle(
-                left + 3 * s,
-                22 * s + 2,
-                left + 19 * s,
-                24 * s,
-                fill="#5ee06a" if working else "#5a566e",
-                outline=sprites.PALETTE["o"],
+            self.ground(left, index)
+            self.pixels(
+                sprites.character(agent["name"], working, self.frame),
+                (left + 3) * s,
+                (GROUND_TOP + 1 - sprites.HEIGHT) * s,
+                color,
             )
+            if working:
+                self.sparks(left, color)
+            else:
+                drift = self.frame // 3 % 4
+                self.label(center + (6 + drift) * s, (10 - drift) * s, "z", "#c9c4e0", 10)
+            # Полоска: зелёная бежит — работает, серая — отдыхает.
+            self.block(left + 3, 28, 16, 2, sprites.PALETTE["o"])
+            self.block(left + 4, 28, 14, 1, "#5ee06a" if working else "#5a566e")
+            if working:
+                self.block(left + 4 + self.frame * 2 % 12, 28, 2, 1, "#d6ffd0")
             name = agent["name"] if self.online else "нет связи"
-            self.label(center, 27 * s, name, "#ffffff", 9)
+            self.label(center, 32.5 * s, name, "#ffffff", 9)
 
     def tick(self):
         while not self.updates.empty():
