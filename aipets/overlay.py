@@ -27,10 +27,12 @@ def work_area():
 
 
 class Overlay:
-    def __init__(self, source, position_file):
+    def __init__(self, source, position_file, view_file):
         """source() возвращает список {name, color, working}; ошибка — нет связи."""
         self.source = source
         self.position_file = position_file
+        self.view_file = view_file
+        self.hidden = self.load_hidden()
         self.agents = []
         self.online = False
         self.updates = queue.Queue()
@@ -59,11 +61,10 @@ class Overlay:
         self.canvas.pack()
 
         self.menu = tk.Menu(self.root, tearoff=False)
-        self.menu.add_command(label="Выход", command=self.close)
         self.canvas.bind("<Button-1>", self.drag_start)
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<ButtonRelease-1>", self.save_position)
-        self.canvas.bind("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root))
+        self.canvas.bind("<Button-3>", self.show_menu)
 
     def start_position(self):
         try:
@@ -81,6 +82,50 @@ class Overlay:
             pass
         right, bottom = work_area()
         return right - self.width - 8, bottom - self.height
+
+    def load_hidden(self):
+        """Имена скрытых агентов; при испорченном файле показываем всех."""
+        try:
+            names = json.loads(self.view_file.read_text(encoding="utf-8"))["hidden"]
+            return {name for name in names if isinstance(name, str)}
+        except (OSError, ValueError, TypeError, KeyError):
+            return set()
+
+    def visible(self):
+        return [a for a in self.agents if a["name"] not in self.hidden]
+
+    def set_shown(self, name, shown):
+        if shown:
+            self.hidden.discard(name)
+        else:
+            self.hidden.add(name)
+        try:
+            data = {"hidden": sorted(self.hidden)}
+            self.view_file.write_text(json.dumps(data), encoding="utf-8")
+        except OSError:
+            pass  # выбор действует до выхода
+        self.resize()
+        self.draw()
+
+    def build_menu(self):
+        self.menu.delete(0, "end")
+        self.menu_vars = []  # без ссылок tkinter теряет состояние галочек
+        for agent in self.agents:
+            name = agent["name"]
+            var = tk.BooleanVar(self.root, value=name not in self.hidden)
+            self.menu_vars.append(var)
+            self.menu.add_checkbutton(
+                label=name,
+                variable=var,
+                command=lambda n=name, v=var: self.set_shown(n, v.get()),
+            )
+        if self.agents:
+            self.menu.add_separator()
+        self.menu.add_command(label="Выход", command=self.close)
+
+    def show_menu(self, event):
+        self.build_menu()
+        self.menu.tk_popup(event.x_root, event.y_root)
 
     def drag_start(self, event):
         self.offset = event.x, event.y
@@ -113,7 +158,10 @@ class Overlay:
         if agents is None:
             return
         self.agents = agents
-        width = self.slot * max(1, len(agents))
+        self.resize()
+
+    def resize(self):
+        width = self.slot * max(1, len(self.visible()))
         if width != self.width:
             x = self.root.winfo_x() + self.width - width
             self.width = width
@@ -147,8 +195,9 @@ class Overlay:
     def draw(self):
         self.canvas.delete("all")
         s = self.scale
-        placeholder = [{"name": "...", "color": "#5a566e", "working": False}]
-        for index, agent in enumerate(self.agents or placeholder):
+        text = "скрыто" if self.agents else "..."
+        placeholder = [{"name": text, "color": "#5a566e", "working": False}]
+        for index, agent in enumerate(self.visible() or placeholder):
             left = index * self.slot
             center = left + self.slot // 2
             working = self.online and agent["working"]
