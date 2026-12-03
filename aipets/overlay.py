@@ -8,7 +8,7 @@ import threading
 import tkinter as tk
 from ctypes import wintypes
 
-from . import sprites
+from . import fight, sprites
 
 # Почти чёрный: сглаженные края подписей дают тёмную кайму, а не розовую.
 TRANSPARENT = "#010203"
@@ -16,7 +16,7 @@ POLL_SECONDS = 2
 FRAME_MS = 300
 SPI_GETWORKAREA = 0x0030
 SCALES = (75, 100, 150, 200, 250)
-SLOT_PIXELS = 22
+SLOT_PIXELS = 36
 HEIGHT_PIXELS = 35
 GROUND_TOP = 24
 STONE, STONE_LIGHT, STONE_DARK = "#4a3f6b", "#6a5c93", "#332b4d"
@@ -41,6 +41,7 @@ class Overlay:
         self.hidden, self.percent = self.load_view()
         self.agents = []
         self.online = False
+        self.progress = {}  # имя -> кадров работы, то есть ход боя
         self.updates = queue.Queue()
         self.stop = threading.Event()
         self.frame = 0
@@ -219,7 +220,7 @@ class Overlay:
         self.canvas.configure(width=width, height=height)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
-    def pixels(self, rows, left, top, color):
+    def pixels(self, rows, left, top, color, tags=()):
         s = self.scale
         for y, row in enumerate(rows):
             for x, key in enumerate(row):
@@ -233,13 +234,14 @@ class Overlay:
                     top + (y + 1) * s,
                     fill=fill,
                     width=0,
+                    tags=tags,
                 )
 
-    def block(self, x, y, width, height, color):
+    def block(self, x, y, width, height, color, tags=()):
         """Прямоугольник в игровых пикселях."""
         s = self.scale
         self.canvas.create_rectangle(
-            x * s, y * s, (x + width) * s, (y + height) * s, fill=color, width=0
+            x * s, y * s, (x + width) * s, (y + height) * s, fill=color, width=0, tags=tags
         )
 
     def label(self, x, y, text, color, size):
@@ -260,18 +262,60 @@ class Overlay:
         top = GROUND_TOP
         self.block(left, top, SLOT_PIXELS, 6, sprites.PALETTE["o"])
         self.block(left, top + 1, SLOT_PIXELS, 4, STONE)
-        for step in range(4):
+        for step in range(6):
             x = left + (step * 6 + index * 5) % (SLOT_PIXELS - 4)
             self.block(x, top + 1, 3, 1, STONE_LIGHT)
             self.block(left + (x - left + 3) % (SLOT_PIXELS - 2), top + 3, 2, 1, STONE_DARK)
 
     def sparks(self, left, color):
         """Искры работы: летят вверх по сторонам от персонажа."""
-        for number, x in enumerate((1, 19, 4, 16)):
+        for number, x in enumerate((0, 4)):
             rise = (self.frame + number * 2) % 8
             y = 18 - rise * 2
             fill = (color, sprites.PALETTE["y"])[number % 2]
             self.block(left + x, y, 2 if rise < 4 else 1, 2 if rise < 4 else 1, fill)
+
+    def sword(self, left, struck):
+        """Меч: поднят перед ударом, опущен в момент удара."""
+        blade, edge = "#e8ecff", sprites.PALETTE["o"]
+        if struck:
+            self.block(left + 17, 18, 8, 3, edge)
+            self.block(left + 19, 19, 5, 1, blade)
+            self.block(left + 18, 18, 1, 3, sprites.PALETTE["y"])
+        else:
+            self.block(left + 17, 9, 3, 9, edge)
+            self.block(left + 18, 10, 1, 6, blade)
+            self.block(left + 17, 16, 3, 1, sprites.PALETTE["y"])
+
+    def monster(self, left, state):
+        top = GROUND_TOP + 1
+        if state.dead:  # разлетается, из него выпадает монета
+            spread = state.step - fight.HITS * 2 + 1
+            color = sprites.MONSTERS[state.kind][1]
+            for dx, dy in ((-1, -1), (1, -1), (-1, 0), (1, 0)):
+                x, y = left + 28 + dx * spread, top - 4 + dy * spread
+                self.block(x, y, 2, 2, color, "monster")
+            self.block(left + 27, top - 6 - spread, 3, 4, sprites.PALETTE["y"], "monster")
+            self.block(left + 28, top - 5 - spread, 1, 2, "#c98f1d", "monster")
+            return
+        rows, color = sprites.MONSTERS[state.kind]
+        recoil = 1 if state.hit else 0
+        if state.hit:
+            color = "#ffffff"
+        self.pixels(
+            rows,
+            (left + 22 + recoil) * self.scale,
+            (top - len(rows)) * self.scale,
+            color,
+            "monster",
+        )
+        if state.hit:
+            for x, y in ((21, 16), (23, 14), (23, 22)):
+                self.block(left + x, y, 1, 1, sprites.PALETTE["y"], "monster")
+        self.block(left + 23, 12, 10, 2, sprites.PALETTE["o"], "monster")
+        health = 8 * state.hp // fight.HITS
+        if health:
+            self.block(left + 24, 12, health, 1, "#ff5d5d", "monster")
 
     def draw(self):
         self.canvas.delete("all")
@@ -280,33 +324,47 @@ class Overlay:
         placeholder = [{"name": text, "color": "#5a566e", "working": False}]
         for index, agent in enumerate(self.visible() or placeholder):
             left = index * SLOT_PIXELS
-            center = (left + SLOT_PIXELS // 2) * s
+            middle = left + SLOT_PIXELS // 2
+            center = middle * s
             working = self.online and agent["working"]
             color = agent["color"]
             self.ground(left, index)
+            battle = fight.state(self.progress.get(agent["name"], 0)) if working else None
+            lunge = 1 if working and battle.hit else 0
             self.pixels(
                 sprites.character(agent["name"], working, self.frame),
-                (left + 3) * s,
+                (left + 2 + lunge) * s,
                 (GROUND_TOP + 1 - sprites.HEIGHT) * s,
                 color,
             )
             if working:
                 self.sparks(left, color)
+                self.sword(left + lunge, battle.hit)
+                self.monster(left, battle)
             else:
                 drift = self.frame // 3 % 4
-                self.label(center + (6 + drift) * s, (10 - drift) * s, "z", "#c9c4e0", 10)
+                self.label((left + 16 + drift) * s, (10 - drift) * s, "z", "#c9c4e0", 10)
             # Полоска: зелёная бежит — работает, серая — отдыхает.
-            self.block(left + 3, 28, 16, 2, sprites.PALETTE["o"])
-            self.block(left + 4, 28, 14, 1, "#5ee06a" if working else "#5a566e")
+            self.block(middle - 8, 28, 16, 2, sprites.PALETTE["o"])
+            self.block(middle - 7, 28, 14, 1, "#5ee06a" if working else "#5a566e")
             if working:
-                self.block(left + 4 + self.frame * 2 % 12, 28, 2, 1, "#d6ffd0")
+                self.block(middle - 7 + self.frame * 2 % 12, 28, 2, 1, "#d6ffd0")
             name = agent["name"] if self.online else "нет связи"
             self.label(center, 32.5 * s, name, "#ffffff", 9)
+
+    def advance(self):
+        """Бой идёт, только пока агент работает; во время отдыха замирает."""
+        if not self.online:
+            return
+        for agent in self.agents:
+            if agent["working"]:
+                self.progress[agent["name"]] = self.progress.get(agent["name"], 0) + 1
 
     def tick(self):
         while not self.updates.empty():
             self.update(self.updates.get_nowait())
         self.frame += 1
+        self.advance()
         # Панель задач и полноэкранные окна могут перекрыть оверлей.
         if self.frame % 10 == 0:
             self.root.attributes("-topmost", True)

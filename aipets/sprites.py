@@ -1,7 +1,7 @@
 """Пиксельная графика. o — контур, b — тело (цвет агента), w — белый, g — инструмент,
 y — жёлтый, l — зелёный."""
 
-# Работает: открытые глаза, стучит по клавиатуре (два кадра).
+# Работает: открытые глаза, переступает в бою (два кадра).
 WORK = (
     (
         "................",
@@ -15,9 +15,9 @@ WORK = (
         ".oobbbbbbbbbboo.",
         ".obobbbbbbbbobo.",
         "..o.oooooooo.o..",
-        "..gggggggggggg..",
-        "..gwgwgwgwgwgg..",
-        "..gggggggggggg..",
+        "....obo..obo....",
+        "....obo..obo....",
+        "...oooo..oooo...",
     ),
     (
         ".....oooooo.....",
@@ -31,9 +31,9 @@ WORK = (
         ".oobbbbbbbbbboo.",
         ".obobbbbbbbbobo.",
         "..o.oooooooo.o..",
-        "..gggggggggggg..",
-        "..ggwgwgwgwgwg..",
-        "..gggggggggggg..",
+        "...obo....obo...",
+        "...obo....obo...",
+        "..oooo....oooo..",
     ),
 )
 
@@ -110,3 +110,51 @@ def character(name, working, frame):
     head = next(i for i, row in enumerate(body) if row.strip(".")) + HAT_HEIGHT
     rows[head - HAT_HEIGHT : head] = HATS.get(name.lower(), SPROUT)
     return tuple(rows)
+
+
+# Монстры-задачи: (кадр, цвет тела). Смотрят влево, на персонажа.
+MONSTER_WIDTH = 12
+MONSTERS = (
+    (  # слизень
+        (
+            "............",
+            "....oooo....",
+            "..oobbbboo..",
+            ".obbbbbbbbo.",
+            ".owobbwobbo.",
+            "obbbbbbbbbbo",
+            "obooobbbbbbo",
+            "obbbbbbbbbbo",
+            ".oooooooooo.",
+        ),
+        "#f0932b",
+    ),
+    (  # летучая мышь
+        (
+            "o..........o",
+            "oo..o..o..oo",
+            "obo.obbo.obo",
+            "obboobboobbo",
+            "obbbwbbwbbbo",
+            ".obbbbbbbbo.",
+            "..oobwwboo..",
+            "....oooo....",
+            "............",
+        ),
+        "#a05bd6",
+    ),
+    (  # жук-баг
+        (
+            "..o....o....",
+            "...o..o.....",
+            "...oooooo...",
+            "..obbobbbo..",
+            ".owbbobbbbo.",
+            "obbbbobbobbo",
+            "obbbbobbbbbo",
+            ".oooooooooo.",
+            ".o..o..o..o.",
+        ),
+        "#e0524f",
+    ),
+)
