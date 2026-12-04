@@ -50,9 +50,17 @@ def port_active(port):
 
 
 def make_check(agent):
-    if agent["type"] == "files":
-        return lambda now: files_active(agent["paths"], agent.get("window", 60), now)
-    return lambda now: port_active(agent["port"])
+    """Агент работает, если сработал любой из заданных признаков: файлы или порт."""
+
+    def check(now):
+        # Файлы первыми: это дешевле netstat и не зависит от его сбоев.
+        if "paths" in agent and files_active(
+            agent["paths"], agent.get("window", 60), now
+        ):
+            return True
+        return agent["type"] == "port" and port_active(agent["port"])
+
+    return check
 
 
 def make_source(agents, linger):
